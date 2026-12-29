@@ -1,0 +1,198 @@
+'use strict';
+const APP_VERSION='0.1.0';
+const $=id=>document.getElementById(id);
+let ctx,audioBuf=null,guitarBuf=null,stems={},notes=[],tabText='',midiBytes=null,fileName='';
+$('ver').textContent='Guitar Stem Tab v'+APP_VERSION;
+function status(s){$('status').textContent=s;}
+async function decode(ab,name){
+  ctx=ctx||new (window.AudioContext||window.webkitAudioContext)();
+  audioBuf=await ctx.decodeAudioData(ab);fileName=name;
+  $('fileInfo').textContent=name+' · '+audioBuf.duration.toFixed(1)+'s · '+audioBuf.sampleRate+' Hz · '+audioBuf.numberOfChannels+'ch';
+  drawWave(audioBuf);$('demux').disabled=false;
+  if(!$('song').value)$('song').value=name.replace(/\.[^.]+$/,'').replace(/[-_]+/g,' ');
+}
+$('file').onchange=async e=>{const f=e.target.files[0];if(f)decode(await f.arrayBuffer(),f.name);};
+$('loadUrl').onclick=async()=>{const u=$('url').value.trim();if(!u)return;status('Fetching…');
+  try{const r=await fetch(u);if(!r.ok)throw new Error(r.status);decode(await r.arrayBuffer(),u.split('/').pop()||'audio');}
+  catch(err){status('Fetch failed (CORS/blocked?): '+err.message+' — download the file and pick it instead.');}};
+function drawWave(buf){const c=$('wave'),g=c.getContext('2d'),d=buf.getChannelData(0);
+  g.clearRect(0,0,c.width,c.height);g.fillStyle='#ffb054';
+  const step=Math.floor(d.length/c.width);
+  for(let x=0;x<c.width;x++){let m=0;for(let i=0;i<step;i+=50)m=Math.max(m,Math.abs(d[x*step+i]||0));
+    g.fillRect(x,c.height/2-m*c.height/2,1,Math.max(1,m*c.height));}}
+/* --- Demux: spectral masking separation (on-device approximation) ---
+   FFT frames, soft masks by band + harmonic/percussive + center/side. */
+function fft(re,im){const n=re.length;for(let i=1,j=0;i<n;i++){let bit=n>>1;for(;j&bit;bit>>=1)j^=bit;j^=bit;
+  if(i<j){[re[i],re[j]]=[re[j],re[i]];[im[i],im[j]]=[im[j],im[i]];}}
+  for(let len=2;len<=n;len<<=1){const ang=-2*Math.PI/len,wr=Math.cos(ang),wi=Math.sin(ang);
+    for(let i=0;i<n;i+=len){let cwr=1,cwi=0;for(let j=0;j<len/2;j++){
+      const ur=re[i+j],ui=im[i+j],vr=re[i+j+len/2]*cwr-im[i+j+len/2]*cwi,vi=re[i+j+len/2]*cwi+im[i+j+len/2]*cwr;
+      re[i+j]=ur+vr;im[i+j]=ui+vi;re[i+j+len/2]=ur-vr;im[i+j+len/2]=ui-vi;
+      const t=cwr*wr-cwi*wi;cwi=cwr*wi+cwi*wr;cwr=t;}}}}
+function ifft(re,im){for(let i=0;i<re.length;i++)im[i]=-im[i];fft(re,im);
+  for(let i=0;i<re.length;i++){re[i]/=re.length;im[i]=-im[i]/re.length;}}
+$('demux').onclick=async()=>{
+  status('Demuxing…');await new Promise(r=>setTimeout(r,30));
+  const sr=audioBuf.sampleRate,L=audioBuf.getChannelData(0),
+        R=audioBuf.numberOfChannels>1?audioBuf.getChannelData(1):L;
+  const N=2048,H=N/2,win=new Float32Array(N);
+  for(let i=0;i<N;i++)win[i]=0.5-0.5*Math.cos(2*Math.PI*i/(N-1));
+  const outs={guitar:new Float32Array(L.length),bass:new Float32Array(L.length),
+              drums:new Float32Array(L.length),vocals:new Float32Array(L.length)};
+  const norm=new Float32Array(L.length);
+  let prevMag=null;
+  for(let start=0;start+N<=L.length;start+=H){
+    const re=new Float64Array(N),im=new Float64Array(N),
+          reR=new Float64Array(N),imR=new Float64Array(N);
+    for(let i=0;i<N;i++){re[i]=((L[start+i]+R[start+i])/2)*win[i];reR[i]=((L[start+i]-R[start+i])/2)*win[i];}
+    fft(re,im);fft(reR,imR);
+    const mag=new Float64Array(N/2);for(let k=0;k<N/2;k++)mag[k]=Math.hypot(re[k],im[k]);
+    const masks={guitar:new Float64Array(N),bass:new Float64Array(N),drums:new Float64Array(N),vocals:new Float64Array(N)};
+    for(let k=0;k<N;k++){const f=Math.min(k,N-k)*sr/N;
+      const center=Math.hypot(re[k],im[k]),side=Math.hypot(reR[k],imR[k]);
+      const centerRatio=center/(center+side+1e-9);
+      const flux=prevMag&&k<N/2?Math.max(0,mag[k]-prevMag[k])/(mag[k]+1e-9):0;
+      let g=0,b=0,d=0,v=0;
+      if(f<180)b=1; else if(f<250){b=.6;g=.4;}
+      else if(f<5000){g=.75;v=.25;} else if(f<8000){g=.5;d=.3;v=.2;} else d=.8;
+      if(flux>0.55){d=Math.max(d,.75);g*=.35;v*=.35;}          // percussive transient
+      if(centerRatio>0.82&&f>300&&f<3400){v+=.45;g*=.55;}       // center vocals
+      if(centerRatio<0.45&&f>250&&f<6000)g+=.35;                // wide guitars
+      const s=g+b+d+v||1;masks.guitar[k]=g/s;masks.bass[k]=b/s;masks.drums[k]=d/s;masks.vocals[k]=v/s;}
+    prevMag=mag;
+    for(const name in outs){
+      const mr=new Float64Array(N),mi=new Float64Array(N);
+      for(let k=0;k<N;k++){mr[k]=re[k]*masks[name][k];mi[k]=im[k]*masks[name][k];}
+      ifft(mr,mi);
+      for(let i=0;i<N;i++)outs[name][start+i]+=mr[i]*win[i];}
+    for(let i=0;i<N;i++)norm[start+i]+=win[i]*win[i];
+    if(start%(H*200)===0){status('Demuxing… '+Math.round(start/L.length*100)+'%');await new Promise(r=>setTimeout(r,0));}
+  }
+  stems={};$('stems').innerHTML='';
+  for(const name in outs){
+    const buf=ctx.createBuffer(1,L.length,sr),ch=buf.getChannelData(0);
+    for(let i=0;i<L.length;i++)ch[i]=outs[name][i]/Math.max(norm[i],1e-6);
+    stems[name]=buf;
+    const row=document.createElement('div');row.className='stem';
+    row.innerHTML='<b>'+name+'</b>';
+    const play=document.createElement('button');play.textContent='▶ Play';
+    play.onclick=()=>{const s=ctx.createBufferSource();s.buffer=buf;s.connect(ctx.destination);s.start();};
+    const dl=document.createElement('button');dl.textContent='⬇ WAV';
+    dl.onclick=()=>download(wavBlob(buf),name+'.wav');
+    row.append(play,dl);$('stems').append(row);}
+  guitarBuf=stems.guitar;$('transcribe').disabled=false;
+  status('Demux done. Guitar stem ready — transcribe next.');
+};
+function wavBlob(buf){const d=buf.getChannelData(0),sr=buf.sampleRate,
+  ab=new ArrayBuffer(44+d.length*2),v=new DataView(ab);
+  const ws=(o,s)=>{for(let i=0;i<s.length;i++)v.setUint8(o+i,s.charCodeAt(i));};
+  ws(0,'RIFF');v.setUint32(4,36+d.length*2,true);ws(8,'WAVEfmt ');v.setUint32(16,16,true);
+  v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,sr,true);v.setUint32(28,sr*2,true);
+  v.setUint16(32,2,true);v.setUint16(34,16,true);ws(36,'data');v.setUint32(40,d.length*2,true);
+  for(let i=0;i<d.length;i++)v.setInt16(44+i*2,Math.max(-1,Math.min(1,d[i]))*32767,true);
+  return new Blob([ab],{type:'audio/wav'});}
+function download(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();}
+/* --- Transcription: YIN pitch track on guitar stem -> notes -> MIDI + tab --- */
+$('transcribe').onclick=async()=>{
+  status('Transcribing guitar stem…');await new Promise(r=>setTimeout(r,30));
+  const d=guitarBuf.getChannelData(0),sr=guitarBuf.sampleRate,
+        frame=2048,hop=1024,frames=[];
+  for(let s=0;s+frame<d.length;s+=hop){
+    const seg=d.subarray(s,s+frame);let rms=0;for(const x of seg)rms+=x*x;rms=Math.sqrt(rms/frame);
+    let midi=null,conf=0;
+    if(rms>0.012&&window.Pitch&&Pitch.detect){
+      const f=Pitch.detectPitch(seg,sr);
+      if(f&&f>60&&f<1400){midi=Math.round(69+12*Math.log2(f/440));conf=Math.min(1,rms*8);}}
+    frames.push({t:s/sr,midi,conf,rms});
+    if(frames.length%400===0){status('Transcribing… '+Math.round(s/d.length*100)+'%');await new Promise(r=>setTimeout(r,0));}}
+  // median smooth + segment
+  notes=[];let cur=null;
+  for(let i=0;i<frames.length;i++){
+    const win=frames.slice(Math.max(0,i-2),i+3).map(f=>f.midi).filter(m=>m!=null).sort((a,b)=>a-b);
+    const m=win.length>=3?win[Math.floor(win.length/2)]:null;
+    if(m!=null&&cur&&cur.midi===m){cur.end=frames[i].t;cur.conf=Math.max(cur.conf,frames[i].conf);}
+    else{if(cur&&cur.end-cur.start>=0.07)notes.push(cur);
+      cur=m!=null?{midi:m,start:frames[i].t,end:frames[i].t,conf:frames[i].conf}:null;}}
+  if(cur&&cur.end-cur.start>=0.07)notes.push(cur);
+  midiBytes=buildMidi(notes);tabText=buildTab(notes);
+  $('tab').textContent=tabText;
+  $('dlTab').disabled=$('dlMidi').disabled=$('copyTab').disabled=$('upload').disabled=false;
+  status('Done: '+notes.length+' guitar notes. Review/edit before uploading — low-confidence notes marked ? in tab.');
+};
+function buildMidi(ns){
+  const tpq=480,usec=500000,ev=[];let last=0;
+  const vlq=n=>{const b=[n&0x7f];n>>=7;while(n){b.unshift(0x80|(n&0x7f));n>>=7;}return b;};
+  const push=(tick,bytes)=>{ev.push(...vlq(Math.max(0,tick-last)),...bytes);last=tick;};
+  push(0,[0xff,0x51,0x03,(usec>>16)&255,(usec>>8)&255,usec&255]);
+  const evs=[];
+  ns.forEach(n=>{evs.push({t:Math.round(n.start*2*tpq),on:1,m:n.midi,v:Math.round(50+n.conf*60)});
+                 evs.push({t:Math.round(n.end*2*tpq),on:0,m:n.midi,v:0});});
+  evs.sort((a,b)=>a.t-b.t||a.on-b.on);
+  evs.forEach(e=>push(e.t,[e.on?0x90:0x80,e.m,e.v]));
+  push(last+tpq,[0xff,0x2f,0x00]);
+  const head=[0x4d,0x54,0x68,0x64,0,0,0,6,0,0,0,1,(tpq>>8)&255,tpq&255,
+              0x4d,0x54,0x72,0x6b,(ev.length>>24)&255,(ev.length>>16)&255,(ev.length>>8)&255,ev.length&255];
+  return new Uint8Array([...head,...ev]);
+}
+function buildTab(ns){
+  const tuning=$('tuning').value.split(',').map(Number),capo=+$('capo').value||0;
+  const names=['e','B','G','D','A','E'];
+  const title=($('song').value||'Untitled')+($('artist').value?' — '+$('artist').value:'');
+  let out=title+'\nGuitar Stem Tab v'+APP_VERSION+' · tuning '+tuning.map(m=>['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'][m%12]).join(' ')
+    +(capo?' · capo '+capo:'')+' · '+ns.length+' notes\n\n';
+  const colsPerLine=64;
+  // quantize to 0.125s columns
+  const cols=ns.map(n=>{
+    let best=null;
+    tuning.forEach((open,s)=>{const fret=n.midi-open-capo;
+      if(fret>=0&&fret<=24){const score=Math.abs(fret-7)+(5-s)*0.4;
+        if(!best||score<best.score)best={string:5-s,fret,score};}});
+    return{col:Math.round(n.start/0.125),best,conf:n.conf};}).filter(c=>c.best);
+  const maxCol=cols.length?Math.max(...cols.map(c=>c.col)):0;
+  for(let lineStart=0;lineStart<=maxCol;lineStart+=colsPerLine){
+    const rows=names.map(n=>n+'|');
+    for(let c=lineStart;c<lineStart+colsPerLine;c++){
+      const here=cols.filter(x=>x.col===c);
+      for(let s=0;s<6;s++){
+        const hit=here.find(x=>x.best.string===s);
+        rows[s]+=hit?String(hit.best.fret)+(hit.conf<0.35?'?':'-'):'--';
+        if(hit&&String(hit.best.fret).length===1)rows[s]+='-';
+        else if(!hit)rows[s]+='';
+      }}
+    out+=rows.map(r=>r+'|').join('\n')+'\n\n';}
+  out+='? = low confidence, check by ear.\n';
+  return out;
+}
+$('dlTab').onclick=()=>download(new Blob([tabText],{type:'text/plain'}),'tab.txt');
+$('dlMidi').onclick=()=>download(new Blob([midiBytes],{type:'audio/midi'}),'guitar.mid');
+$('copyTab').onclick=()=>navigator.clipboard&&navigator.clipboard.writeText(tabText);
+/* --- Upload to repo tab database via GitHub API --- */
+$('upload').onclick=async()=>{
+  const token=$('token').value.trim();if(!token){$('upStatus').textContent='Paste a GitHub token first.';return;}
+  localStorage.setItem('gst-token',token);
+  const slug=(($('artist').value?$('artist').value+'-':'')+($('song').value||'untitled'))
+    .toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
+  const meta={song:$('song').value,artist:$('artist').value,source:fileName,
+    tuning:$('tuning').selectedOptions[0].text,capo:+$('capo').value||0,
+    notes:notes.length,app:'Guitar Stem Tab v'+APP_VERSION,
+    method:'on-device spectral demux + YIN pitch transcription',
+    date:new Date().toISOString()};
+  const b64=bytes=>btoa(String.fromCharCode(...new Uint8Array(bytes)));
+  const put=async(path,content)=>{
+    const r=await fetch('https://api.github.com/repos/Superdrizzle/guitar-stem-tab/contents/tabs/'+slug+'/'+path,
+      {method:'PUT',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+       body:JSON.stringify({message:'Add tab: '+meta.song,content})});
+    if(!r.ok)throw new Error(path+' '+r.status);};
+  try{$('upStatus').textContent='Uploading…';
+    await put('tab.txt',b64(new TextEncoder().encode(tabText)));
+    await put('guitar.mid',b64(midiBytes));
+    await put('meta.json',b64(new TextEncoder().encode(JSON.stringify(meta,null,2))));
+    $('upStatus').textContent='Uploaded ✅ tabs/'+slug+'/ in Superdrizzle/guitar-stem-tab';
+  }catch(e){$('upStatus').textContent='Upload failed: '+e.message;}};
+$('token').value=localStorage.getItem('gst-token')||'';
+$('checkUpdate').onclick=async()=>{
+  try{const r=await fetch('https://api.github.com/repos/Superdrizzle/guitar-stem-tab/releases/latest');
+    const j=await r.json();status('Latest release: '+(j.tag_name||'none yet')+' (you have v'+APP_VERSION+')');
+    const apk=(j.assets||[]).find(a=>a.name.endsWith('.apk'));
+    if(apk&&j.tag_name!=='v'+APP_VERSION)location.href=apk.browser_download_url;
+  }catch(e){status('Update check failed: '+e.message);}};

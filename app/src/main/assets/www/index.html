@@ -1,0 +1,43 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Guitar Stem Tab</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<header><h1>🎸 Guitar Stem Tab</h1><p>Drop a song. Get the guitar tab.</p></header>
+<section class="card">
+  <h2>1 · Input</h2>
+  <label class="btn">📁 Choose MP3 / FLAC / WAV<input id="file" type="file" accept="audio/*,.mp3,.flac,.wav,.ogg,.m4a" hidden></label>
+  <div class="row"><input id="url" type="url" placeholder="…or paste website / audio address"><button id="loadUrl">Load</button></div>
+  <div class="row"><input id="song" placeholder="Song title"><input id="artist" placeholder="Artist"></div>
+  <p id="fileInfo" class="muted">No audio loaded.</p>
+  <canvas id="wave" width="900" height="140"></canvas>
+</section>
+<section class="card">
+  <h2>2 · Demux by instrument</h2>
+  <p class="muted">On-device spectral separation: guitar / bass / drums / vocals-other stems. Play or download each stem.</p>
+  <button id="demux" class="primary" disabled>Demux stems</button>
+  <div id="stems"></div>
+</section>
+<section class="card">
+  <h2>3 · Guitar MIDI + tab</h2>
+  <div class="row"><label>Tuning <select id="tuning">
+    <option value="40,45,50,55,59,64">Standard E A D G B e</option>
+    <option value="38,45,50,55,59,64">Drop D</option>
+    <option value="39,44,49,54,58,63">Half step down</option>
+    <option value="38,43,48,53,57,62">Whole step down</option>
+    <option value="38,45,50,55,57,62">DADGAD</option>
+  </select></label><label>Capo <input id="capo" type="number" min="0" max="12" value="0"></label></div>
+  <button id="transcribe" class="primary" disabled>Transcribe guitar part</button>
+  <p id="status" class="muted"></p>
+  <pre id="tab"></pre>
+  <div class="row"><button id="dlTab" disabled>⬇ tab.txt</button><button id="dlMidi" disabled>⬇ guitar.mid</button><button id="copyTab" disabled>Copy tab</button></div>
+</section>
+<section class="card">
+  <h2>4 · Upload to tab database</h2>
+  <p class="muted">Uploads tab.txt + guitar.mid + meta.json to <b>tabs/</b> in Superdrizzle/guitar-stem-tab. Needs a GitHub token with contents write (stored only on this device).</p>
+  <input id="token" type="password" placeholder="GitHub token (ghp_…)">
+  <button id="upload" class="primary" disabled>Upload transcript to repo</button>
+  <p id="upStatus" class="muted"></p>
+</section>
+<section class="card"><h2>Updates</h2><p id="ver" class="muted"></p><button id="checkUpdate">Check for updates</button></section>
+<script src="pitch.js"></script><script src="app.js"></script>
+</body></html>

@@ -1,48 +1,50 @@
-# 🎸 Guitar Stem Tab
+![Guitar Tuner](docs/banner.svg)
 
-![Guitar Stem Tab](docs/branding/banner.jpg)
+# Guitar Tuner 🎸
 
-**Drop a song. Get the guitar tab.**
+**Plug in. Tune up. Play loud.** Guitar tuner, recorder and simulated pedalboard — an open source Android app (APK) for tuning, recording and playing guitar through digital input or microphone.
 
-Android APK that takes an audio file or a website address, demuxes (separates) the audio by instrument, extracts the guitar part as MIDI, transcribes it as accurately as possible into guitar tablature, and uploads the transcript to this repo's database of accurate tabs.
+**[⬇ Download the latest APK](https://github.com/Superdrizzle/guitar-tuner/releases/latest)** · Android 8.0+ · MIT
 
-## ⬇️ Download
+## 🎬 Demo — Plug in. Tune up. Play loud.
 
-Grab the latest APK from [Releases](https://github.com/Superdrizzle/guitar-stem-tab/releases) — or update in-app.
+https://github.com/user-attachments/assets/669682ec-6e83-494d-8351-897105fff3bb
 
-## ✨ How it works
+## Features
 
-1. **Input** — MP3, FLAC, WAV, OGG, M4A file, or paste a website address (direct audio link / page with audio)
-2. **Demux** — source separation splits the mix into stems: guitar, bass, drums, vocals, other
-3. **Guitar MIDI** — pitch/onset transcription of the guitar stem → standard `.mid` file
-4. **Tab transcription** — MIDI notes mapped to guitar strings/frets (standard + alternate tunings, capo support), quantized to the beat grid, with bends/slides/hammer-ons/pull-offs where detected
-5. **Upload** — finished tab + MIDI + metadata (song, artist, tuning, tempo, accuracy notes) committed to [`tabs/`](tabs/) in this repo — a growing database of accurate tabs
+- 🎸 **Tuner** — accurate chromatic tuning for every string
+- 🔌 **Digital guitar input** — plug in via USB audio interface / digital input for clean, direct signal
+- 🎤 **Microphone mode** — tune and record acoustic guitar with the phone mic, no cables needed
+- ⏺️ **Recorder** — record your playing (pedal sound included) and play it back
+- 🎛️ **Pedals** — Compressor, Overdrive, Distortion, Chorus and Delay for digital input, switch by icon
+- 🎼 **Alternate tunings** — Drop D, half/whole step down, Drop C, DADGAD, Open G/D/E
+- ⬆️ **Easy updates** — the app checks GitHub Releases and offers one-tap download
 
-## 🎯 Accuracy
+## Status
 
-- Separation-first pipeline: transcribing an isolated guitar stem beats transcribing a full mix
-- Confidence scores per note; low-confidence passages flagged in the tab for human review
-- Human-correctable: edit the tab in-app before uploading; corrections improve the database
-- Every tab in `tabs/` records its source, model versions, tuning and known weak spots
+✅ v0.3.0 — tuner, recorder, pedalboard, alternate tunings and in-app updates. APKs on [GitHub Releases](https://github.com/Superdrizzle/guitar-tuner/releases). Branding in [BRANDING.md](BRANDING.md).
 
-## 🗂️ Tab database
+## Build
 
-[`tabs/`](tabs/) — one folder per song: `tab.txt` (ASCII tab), `guitar.mid`, `meta.json`.
-Index: [`tabs/INDEX.md`](tabs/INDEX.md)
+Requires JDK 17 and Android SDK 35.
 
-## 🛠️ Tech
+```sh
+gradle assembleDebug
+# app/build/outputs/apk/debug/app-debug.apk
+```
 
-- Android (Kotlin/WebView shell, on-device where possible, server-assisted separation for heavy models)
-- Stem separation: Demucs-class models
-- Audio-to-MIDI: Basic Pitch / MT3-class transcription
-- In-app updates via GitHub Releases
+The tuner/recorder UI lives in `app/src/main/assets/www/` (pitch detection in `pitch.js`, YIN-style), wrapped by a small Android WebView shell that grants microphone access. Audio input selection uses the standard media-devices API, so USB/digital interfaces and the built-in microphone both show up in the picker.
 
-## ☕ Support
+## Credits
 
-[buymeacoffee.com/Superdrizzle](https://buymeacoffee.com/Superdrizzle)
-
-Sister apps: [Guitar Tuner](https://github.com/Superdrizzle/guitar-tuner) · [Ares Atlas](https://github.com/Superdrizzle/ares-atlas) · [Luna Atlas](https://github.com/Superdrizzle/luna-atlas) · [Mercury Atlas](https://github.com/Superdrizzle/mercury-atlas)
+Pedal DSP is inspired by [ToobAmp](https://github.com/rerdavies/ToobAmp) by Robin E. R. Davies (MIT) — CE-2-style chorus with bucket-brigade smoothing, damped-feedback delay, and oversampled gain stages, reimplemented for Web Audio (AudioWorklet) since ToobAmp itself is native LV2 for Raspberry Pi/PiPedal.
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Only transcribe/upload material you have the rights to share.
+MIT — see [LICENSE](LICENSE).
+
+## Support ☕
+
+If this is useful, you can support development: **[buymeacoffee.com/Superdrizzle](https://buymeacoffee.com/Superdrizzle)**
+
+<p align="center"><a href="https://buymeacoffee.com/Superdrizzle"><img src="docs/bmc-qr.svg" alt="Buy Me a Coffee QR code" width="180"></a></p>
