@@ -10,10 +10,16 @@
   <div class="row"><input id="song" placeholder="Song title"><input id="artist" placeholder="Artist"></div>
   <p id="fileInfo" class="muted">No audio loaded.</p>
   <canvas id="wave" width="900" height="140"></canvas>
+  <audio id="player" controls style="width:100%"></audio>
 </section>
 <section class="card">
   <h2>2 · Demux by instrument</h2>
   <p class="muted">On-device spectral separation: guitar / bass / drums / vocals-other stems. Play or download each stem.</p>
+  <div class="row"><select id="engine">
+    <option value="demucs">Demucs AI (cloud, best — htdemucs 6-stem incl. guitar)</option>
+    <option value="local">On-device spectral (offline, rough)</option>
+  </select></div>
+  <input id="demucsUrl" placeholder="Demucs endpoint (default akhaliq/demucs HF Space)">
   <button id="demux" class="primary" disabled>Demux stems</button>
   <div id="stems"></div>
 </section>

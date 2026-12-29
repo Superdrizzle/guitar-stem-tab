@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION='0.1.0';
+const APP_VERSION='0.2.0';
 const $=id=>document.getElementById(id);
 let ctx,audioBuf=null,guitarBuf=null,stems={},notes=[],tabText='',midiBytes=null,fileName='';
 $('ver').textContent='Guitar Stem Tab v'+APP_VERSION;
@@ -75,8 +75,8 @@ $('demux').onclick=async()=>{
     stems[name]=buf;
     const row=document.createElement('div');row.className='stem';
     row.innerHTML='<b>'+name+'</b>';
-    const play=document.createElement('button');play.textContent='▶ Play';
-    play.onclick=()=>{const s=ctx.createBufferSource();s.buffer=buf;s.connect(ctx.destination);s.start();};
+    const play=document.createElement('audio');play.controls=true;play.style.flex='1';
+    play.src=URL.createObjectURL(wavBlob(buf));
     const dl=document.createElement('button');dl.textContent='⬇ WAV';
     dl.onclick=()=>download(wavBlob(buf),name+'.wav');
     row.append(play,dl);$('stems').append(row);}
@@ -196,3 +196,88 @@ $('checkUpdate').onclick=async()=>{
     const apk=(j.assets||[]).find(a=>a.name.endsWith('.apk'));
     if(apk&&j.tag_name!=='v'+APP_VERSION)location.href=apk.browser_download_url;
   }catch(e){status('Update check failed: '+e.message);}};
+/* --- v0.2: media player, YouTube/URL via native fetch, Demucs cloud --- */
+let originalBlob=null;
+const _decode=decode;
+decode=async function(ab,name){
+  originalBlob=new Blob([ab]);
+  $('player').src=URL.createObjectURL(originalBlob);
+  await _decode(ab,name);
+};
+function b64ToBuf(b64){const bin=atob(b64),u=new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);return u.buffer;}
+async function nativeFetch(url){
+  if(window.Android&&Android.fetchUrl){
+    const r=await new Promise(res=>setTimeout(()=>res(Android.fetchUrl(url)),10));
+    if(r.startsWith('ERR:'))throw new Error(r.slice(4));
+    return b64ToBuf(r);}
+  const r=await fetch(url);if(!r.ok)throw new Error(r.status);return r.arrayBuffer();}
+$('loadUrl').onclick=async()=>{
+  const u=$('url').value.trim();if(!u)return;status('Loading…');
+  try{
+    if(/youtube\.com|youtu\.be/.test(u)){
+      status('YouTube detected — extracting audio…');
+      let audioUrl=null;
+      for(const api of ['https://api.cobalt.tools/','https://cobalt-api.meowing.de/']){
+        try{const r=await fetch(api,{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json'},
+          body:JSON.stringify({url:u,downloadMode:'audio',audioFormat:'mp3'})});
+          const j=await r.json();if(j.url){audioUrl=j.url;break;}}catch(e){}}
+      if(!audioUrl)throw new Error('YouTube extraction blocked — download the MP3 and use the file browser.');
+      await decode(await nativeFetch(audioUrl),'youtube-audio.mp3');
+    }else{
+      await decode(await nativeFetch(u),u.split('/').pop().split('?')[0]||'audio');
+    }
+    status('Loaded. Press play, then Demux.');
+  }catch(err){status('Load failed: '+err.message);}};
+/* Demucs via Hugging Face Gradio Space */
+async function demucsCloud(){
+  const base=($('demucsUrl').value.trim()||'https://akhaliq-demucs.hf.space').replace(/\/$/,'');
+  localStorage.setItem('gst-demucs',base);
+  status('Uploading to Demucs ('+base+')…');
+  const fd=new FormData();fd.append('files',originalBlob,fileName||'song.mp3');
+  let r=await fetch(base+'/gradio_api/upload',{method:'POST',body:fd});
+  if(!r.ok)throw new Error('upload '+r.status);
+  const uploaded=await r.json();
+  const path=Array.isArray(uploaded)?uploaded[0]:uploaded;
+  status('Demucs separating (can take minutes)…');
+  r=await fetch(base+'/gradio_api/queue/join',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({data:[{path:path,orig_name:fileName||'song.mp3'}],fn_index:0})});
+  if(!r.ok)throw new Error('queue '+r.status);
+  const {event_id}=await r.json();
+  const resp=await fetch(base+'/gradio_api/queue/data?event_id='+event_id);
+  const text=await resp.text();
+  const lines=text.split('\n').filter(l=>l.startsWith('data:'));
+  let out=null;
+  for(const l of lines){try{const j=JSON.parse(l.slice(5));
+    if(j.msg==='process_completed')out=j.output.data;}catch(e){}}
+  if(!out)throw new Error('Demucs returned no stems (space busy/down?)');
+  // collect file urls from output
+  const files=[];
+  (function walk(x){if(!x)return;
+    if(typeof x==='object'){if(x.url)files.push(x);else Object.values(x).forEach(walk);}})(out);
+  if(!files.length)throw new Error('No stem files in Demucs output');
+  stems={};$('stems').innerHTML='';
+  for(const f of files){
+    const name=(f.orig_name||f.path||'stem').split('/').pop().replace(/\.[^.]+$/,'').toLowerCase();
+    const ab=await nativeFetch(f.url.startsWith('http')?f.url:base+f.url);
+    const buf=await ctx.decodeAudioData(ab.slice(0));
+    stems[name]=buf;
+    const row=document.createElement('div');row.className='stem';
+    row.innerHTML='<b>'+name+'</b>';
+    const au=document.createElement('audio');au.controls=true;au.style.flex='1';
+    au.src=URL.createObjectURL(new Blob([ab]));
+    const dl=document.createElement('button');dl.textContent='⬇';
+    dl.onclick=()=>download(new Blob([ab]),name+'.wav');
+    row.append(au,dl);$('stems').append(row);}
+  guitarBuf=stems.guitar||stems.other||Object.values(stems)[0];
+  $('transcribe').disabled=false;
+  status('Demucs done: '+Object.keys(stems).join(', ')+'. Guitar stem ready.');
+}
+const _localDemux=$('demux').onclick;
+$('demux').onclick=async()=>{
+  if($('engine').value==='demucs'){
+    try{await demucsCloud();}
+    catch(e){status('Demucs failed: '+e.message+' — falling back to on-device spectral.');await _localDemux();}
+  }else await _localDemux();
+};
+$('demucsUrl').value=localStorage.getItem('gst-demucs')||'';
