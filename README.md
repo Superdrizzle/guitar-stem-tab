@@ -1,5 +1,7 @@
 # 🎸 Guitar Stem Tab
 
+![Guitar Stem Tab](docs/branding/banner.jpg)
+
 **Drop a song. Get the guitar tab.**
 
 Android APK that takes an audio file or a website address, demuxes (separates) the audio by instrument, extracts the guitar part as MIDI, transcribes it as accurately as possible into guitar tablature, and uploads the transcript to this repo's database of accurate tabs.

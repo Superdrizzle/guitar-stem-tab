@@ -1,0 +1,7 @@
+🎸 Drop a song. Get the guitar tab.
+
+Guitar Stem Tab — feed it an MP3, FLAC or website address, it demuxes the instruments, extracts the guitar MIDI, transcribes an accurate tab and uploads it to the tab database.
+
+⬇️ github.com/Superdrizzle/guitar-stem-tab
+☕ buymeacoffee.com/Superdrizzle
+#Guitar #GuitarTab #MusicTech #Android #OpenSource
