@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION='0.6.0';
+const APP_VERSION='0.7.0';
 const $=id=>document.getElementById(id);
 let ctx,audioBuf=null,guitarBuf=null,stems={},notes=[],tabText='',midiBytes=null,fileName='';
 $('ver').textContent='Guitar Stem Tab v'+APP_VERSION;
@@ -375,7 +375,7 @@ function buildTabFromMidi(midi){
 $('transcribe').onclick=async()=>{
   status('Converting guitar stem to MIDI…');await new Promise(r=>setTimeout(r,30));
   const d=guitarBuf.getChannelData(0),sr=guitarBuf.sampleRate;
-  const N=2048,hop=2048,win=new Float32Array(N);
+  const N=4096,hop=2048,win=new Float32Array(N);
   for(let i=0;i<N;i++)win[i]=0.5-0.5*Math.cos(2*Math.PI*i/(N-1));
   const active={};notes=[];
   const frameCount=Math.floor((d.length-N)/hop);
@@ -384,7 +384,7 @@ $('transcribe').onclick=async()=>{
     const re=new Float64Array(N),im=new Float64Array(N);
     let rms=0;for(let i=0;i<N;i++){re[i]=d[s+i]*win[i];rms+=d[s+i]*d[s+i];}
     rms=Math.sqrt(rms/N);
-    if(rms<=0.008){for(const m in active){if(t-active[m].end>0.09){if(active[m].end-active[m].start>=0.06)notes.push(active[m]);delete active[m];}}continue;}
+    if(rms<=0.003){for(const m in active){if(t-active[m].end>0.09){if(active[m].end-active[m].start>=0.06)notes.push(active[m]);delete active[m];}}continue;}
     fft(re,im);
     const mag=new Float64Array(N/2);
     for(let k=0;k<N/2;k++)mag[k]=Math.hypot(re[k],im[k]);
@@ -398,9 +398,9 @@ $('transcribe').onclick=async()=>{
       scored.push({m,score});}
     scored.sort((a,b)=>b.score-a.score);
     const top=scored[0],present=new Set();
-    if(rms>0.008&&top){
+    if(rms>0.003&&top){
       for(const c of scored.slice(0,6)){
-        if(c.score>top.score*0.42&&c.score>rms*N*0.05){
+        if(c.score>top.score*0.35){
           // suppress octaves/fifths of stronger note
           if([...present].some(p=>Math.abs(p-c.m)===12||Math.abs(p-c.m)===19))continue;
           present.add(c.m);if(present.size>=4)break;}}}
@@ -415,7 +415,21 @@ $('transcribe').onclick=async()=>{
     if(fi%800===0){status('Guitar → MIDI… '+Math.round(fi/frameCount*100)+'% ('+notes.length+' notes)');
       await new Promise(r=>setTimeout(r,0));}}
   for(const m in active)if(active[m].end-active[m].start>=0.06)notes.push(active[m]);
+  if(!notes.length){
+    status('FFT found no notes — YIN fallback…');
+    let cur=null;
+    for(let s=0;s+2048<d.length;s+=1024){
+      const f=Pitch.detectPitch(d.subarray(s,s+2048),sr);
+      const t2=s/sr;
+      if(f>60&&f<1200){
+        const m=Math.round(69+12*Math.log2(f/440));
+        if(cur&&cur.midi===m)cur.end=t2;
+        else{if(cur&&cur.end-cur.start>=0.06)notes.push(cur);
+          cur={midi:m,start:t2,end:t2,conf:0.7};}}
+      else{if(cur&&cur.end-cur.start>=0.06)notes.push(cur);cur=null;}}
+    if(cur&&cur.end-cur.start>=0.06)notes.push(cur);}
   notes.sort((a,b)=>a.start-b.start);
+  status('Detected '+notes.length+' notes.');
   if(notes.length>4000)notes=notes.filter((n,i)=>i%Math.ceil(notes.length/4000)===0);
   try{
     status('Step 1: creating MIDI file ('+notes.length+' notes)…');
@@ -484,7 +498,15 @@ function optimalFingering(ns){
   return chosen.flat().sort((a,b)=>a.start-b.start);}
 const _tabFromMidi=buildTabFromMidi;
 buildTabFromMidi=function(midi){
-  const ns=parseMidi(midi);fingering=optimalFingering(ns);
+  const ns=parseMidi(midi);
+  try{fingering=optimalFingering(ns);}catch(e){fingering=[];}
+  if(ns.length&&!fingering.length){
+    const tuning=$('tuning').value.split(',').map(Number),capo=+$('capo').value||0;
+    fingering=ns.map(n=>{
+      const opts=tuning.map((open,s)=>({string:5-s,fret:n.midi-open-capo,
+        midi:n.midi,start:n.start,end:n.end}))
+        .filter(o=>o.fret>=0&&o.fret<=24).sort((a,b)=>a.fret-b.fret);
+      return opts[0];}).filter(Boolean);}
   const names=['e','B','G','D','A','E'];
   const capo=+$('capo').value||0;
   const title=($('song').value||'Untitled')+($('artist').value?' — '+$('artist').value:'');
