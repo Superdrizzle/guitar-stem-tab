@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION='0.2.0';
+const APP_VERSION='0.3.0';
 const $=id=>document.getElementById(id);
 let ctx,audioBuf=null,guitarBuf=null,stems={},notes=[],tabText='',midiBytes=null,fileName='';
 $('ver').textContent='Guitar Stem Tab v'+APP_VERSION;
@@ -280,4 +280,144 @@ $('demux').onclick=async()=>{
     catch(e){status('Demucs failed: '+e.message+' — falling back to on-device spectral.');await _localDemux();}
   }else await _localDemux();
 };
-$('demucsUrl').value=localStorage.getItem('gst-demucs')||'';
+$('demucsUrl').value=(localStorage.getItem('gst-demucs')||'').replace('https://akhaliq-demucs.hf.space','');
+/* --- v0.3: working Demucs endpoint + guitar->MIDI->tab pipeline --- */
+async function demucsCloud2(){
+  const base=($('demucsUrl').value.trim()||'https://aclouditation-vocal-separate-gpu.hf.space').replace(/\/$/,'');
+  localStorage.setItem('gst-demucs',base);
+  status('Uploading to Demucs HTDemucs 6-stem…');
+  const fd=new FormData();fd.append('files',originalBlob,fileName||'song.mp3');
+  let r=await fetch(base+'/gradio_api/upload',{method:'POST',body:fd});
+  if(!r.ok)throw new Error('upload '+r.status);
+  const uploaded=await r.json();const path=Array.isArray(uploaded)?uploaded[0]:uploaded;
+  status('Demucs separating guitar/bass/drums/vocals/piano/other (minutes)…');
+  r=await fetch(base+'/gradio_api/call/separate_stems',{method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({data:[{path:path,orig_name:fileName||'song.mp3'},'6stems','quality']})});
+  if(!r.ok)throw new Error('call '+r.status);
+  const {event_id}=await r.json();
+  const resp=await fetch(base+'/gradio_api/call/separate_stems/'+event_id);
+  const text=await resp.text();let out=null;
+  for(const l of text.split('\n')){if(l.startsWith('data:')){try{const j=JSON.parse(l.slice(5));
+    if(Array.isArray(j))out=j;}catch(e){}}}
+  if(!out)throw new Error('Demucs no output: '+text.slice(-300));
+  const files=[];(function walk(x){if(!x)return;
+    if(typeof x==='object'){if(x.url&&/\.(wav|mp3|flac)$/i.test(x.url))files.push(x);
+      else Object.values(x).forEach(walk);}})(out);
+  if(!files.length)throw new Error('No stem files returned');
+  stems={};$('stems').innerHTML='';
+  for(const f of files){
+    const name=(f.orig_name||f.path||'stem').split('/').pop().replace(/\.[^.]+$/,'')
+      .toLowerCase().replace(/.*?(guitar|bass|drums|vocals|piano|other).*/,'$1');
+    if(stems[name])continue;
+    const ab=await nativeFetch(f.url.startsWith('http')?f.url:base+f.url);
+    stems[name]=await ctx.decodeAudioData(ab.slice(0));
+    const row=document.createElement('div');row.className='stem';
+    row.innerHTML='<b>'+name+'</b>';
+    const au=document.createElement('audio');au.controls=true;au.style.flex='1';
+    au.src=URL.createObjectURL(new Blob([ab]));
+    const dl=document.createElement('button');dl.textContent='⬇';
+    dl.onclick=()=>download(new Blob([ab]),name+'.wav');
+    row.append(au,dl);$('stems').append(row);}
+  guitarBuf=stems.guitar||stems.other||Object.values(stems)[0];
+  $('transcribe').disabled=false;
+  status('Demucs done: '+Object.keys(stems).join(', ')+'. Guitar stem ready.');
+}
+$('demux').onclick=async()=>{
+  if($('engine').value==='demucs'){
+    try{await demucsCloud2();}
+    catch(e){status('Demucs failed: '+e.message+' — on-device fallback.');await _localDemux();}
+  }else await _localDemux();};
+/* Guitar stem -> MIDI (polyphonic FFT peaks + YIN) -> tab FROM the MIDI */
+function parseMidi(bytes){
+  let i=14;const tpq=(bytes[12]<<8)|bytes[13];
+  i+=8;const trackLen=(bytes[i-4]<<24)|(bytes[i-3]<<16)|(bytes[i-2]<<8)|bytes[i-1];
+  const end=i+trackLen;let tick=0,statusByte=0;const open={},out=[];
+  const vlq=()=>{let v=0;while(true){const b=bytes[i++];v=(v<<7)|(b&0x7f);if(!(b&0x80))break;}return v;};
+  while(i<end){tick+=vlq();let b=bytes[i];
+    if(b&0x80){statusByte=b;i++;} 
+    if(statusByte===0xff){i++;const len=vlq();i+=len;continue;}
+    const type=statusByte&0xf0,note=bytes[i],vel=bytes[i+1];i+=2;
+    if(type===0x90&&vel>0)open[note]={start:tick,vel};
+    else if(type===0x80||(type===0x90&&vel===0)){
+      if(open[note]){out.push({midi:note,start:open[note].start/(tpq*2),
+        end:tick/(tpq*2),conf:open[note].vel/127});delete open[note];}}}
+  return out.sort((a,b)=>a.start-b.start);}
+function buildTabFromMidi(midi){
+  const ns=parseMidi(midi);
+  const tuning=$('tuning').value.split(',').map(Number),capo=+$('capo').value||0;
+  const names=['e','B','G','D','A','E'];
+  const title=($('song').value||'Untitled')+($('artist').value?' — '+$('artist').value:'');
+  let out=title+'\nTranscribed from guitar MIDI · Guitar Stem Tab v'+APP_VERSION
+    +' · '+ns.length+' notes'+(capo?' · capo '+capo:'')+'\n\n';
+  if(!ns.length)return out+'(no notes detected — try Demucs engine or louder guitar stem)\n';
+  // assign strings: prefer low fret, avoid same string collision per column
+  const step=0.125,cols={};
+  ns.forEach(n=>{
+    const col=Math.round(n.start/step);
+    const options=tuning.map((open,s)=>({string:5-s,fret:n.midi-open-capo}))
+      .filter(o=>o.fret>=0&&o.fret<=24)
+      .sort((a,b)=>(a.fret===0?-2:a.fret)-(b.fret===0?-2:b.fret));
+    cols[col]=cols[col]||[];
+    const used=new Set(cols[col].map(c=>c.string));
+    const pick=options.find(o=>!used.has(o.string))||options[0];
+    if(pick)cols[col].push({...pick,conf:n.conf});});
+  const maxCol=Math.max(...Object.keys(cols).map(Number));
+  const perLine=48;
+  for(let start=0;start<=maxCol;start+=perLine){
+    const rows=names.map(n=>n+'|');
+    for(let c=start;c<start+perLine;c++){
+      for(let s=0;s<6;s++){
+        const hit=(cols[c]||[]).find(x=>x.string===s);
+        rows[s]+=hit?String(hit.fret).padEnd(2,'-'):'--';}}
+    out+=rows.map(r=>r+'|').join('\n')+'\n\n';}
+  return out;}
+$('transcribe').onclick=async()=>{
+  status('Converting guitar stem to MIDI…');await new Promise(r=>setTimeout(r,30));
+  const d=guitarBuf.getChannelData(0),sr=guitarBuf.sampleRate;
+  const N=4096,hop=1024,win=new Float32Array(N);
+  for(let i=0;i<N;i++)win[i]=0.5-0.5*Math.cos(2*Math.PI*i/(N-1));
+  const active={};notes=[];
+  const frameCount=Math.floor((d.length-N)/hop);
+  for(let fi=0;fi<frameCount;fi++){
+    const s=fi*hop,t=s/sr;
+    const re=new Float64Array(N),im=new Float64Array(N);
+    let rms=0;for(let i=0;i<N;i++){re[i]=d[s+i]*win[i];rms+=d[s+i]*d[s+i];}
+    rms=Math.sqrt(rms/N);
+    fft(re,im);
+    const mag=new Float64Array(N/2);
+    for(let k=0;k<N/2;k++)mag[k]=Math.hypot(re[k],im[k]);
+    // candidate notes 40..88: fundamental + harmonic score
+    const scored=[];
+    for(let m=40;m<=88;m++){
+      const f=440*Math.pow(2,(m-69)/12);
+      let score=0;
+      [1,2,3,4].forEach((h,hi)=>{const k=Math.round(f*h*N/sr);
+        if(k<N/2)score+=Math.max(mag[k-1]||0,mag[k],mag[k+1]||0)/(hi+1);});
+      scored.push({m,score});}
+    scored.sort((a,b)=>b.score-a.score);
+    const top=scored[0],present=new Set();
+    if(rms>0.008&&top){
+      for(const c of scored.slice(0,6)){
+        if(c.score>top.score*0.42&&c.score>rms*N*0.05){
+          // suppress octaves/fifths of stronger note
+          if([...present].some(p=>Math.abs(p-c.m)===12||Math.abs(p-c.m)===19))continue;
+          present.add(c.m);if(present.size>=4)break;}}}
+    for(const m of present){
+      if(!active[m])active[m]={midi:m,start:t,end:t,conf:Math.min(1,rms*6)};
+      else{active[m].end=t;active[m].conf=Math.max(active[m].conf,Math.min(1,rms*6));}}
+    for(const m in active){
+      if(!present.has(+m)){
+        if(t-active[m].end>0.09){
+          if(active[m].end-active[m].start>=0.06)notes.push(active[m]);
+          delete active[m];}}}
+    if(fi%300===0){status('Guitar → MIDI… '+Math.round(fi/frameCount*100)+'% ('+notes.length+' notes)');
+      await new Promise(r=>setTimeout(r,0));}}
+  for(const m in active)if(active[m].end-active[m].start>=0.06)notes.push(active[m]);
+  notes.sort((a,b)=>a.start-b.start);
+  midiBytes=buildMidi(notes);
+  tabText=buildTabFromMidi(midiBytes);
+  $('tab').textContent=tabText;
+  $('dlTab').disabled=$('dlMidi').disabled=$('copyTab').disabled=$('upload').disabled=false;
+  status('Done: guitar → '+notes.length+' MIDI notes → tab transcribed from MIDI.');
+};
