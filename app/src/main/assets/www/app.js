@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION='0.3.0';
+const APP_VERSION='0.3.1';
 const $=id=>document.getElementById(id);
 let ctx,audioBuf=null,guitarBuf=null,stems={},notes=[],tabText='',midiBytes=null,fileName='';
 $('ver').textContent='Guitar Stem Tab v'+APP_VERSION;
