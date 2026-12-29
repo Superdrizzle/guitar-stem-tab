@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION='0.5.0';
+const APP_VERSION='0.6.0';
 const $=id=>document.getElementById(id);
 let ctx,audioBuf=null,guitarBuf=null,stems={},notes=[],tabText='',midiBytes=null,fileName='';
 $('ver').textContent='Guitar Stem Tab v'+APP_VERSION;
@@ -362,7 +362,7 @@ function buildTabFromMidi(midi){
     const used=new Set(cols[col].map(c=>c.string));
     const pick=options.find(o=>!used.has(o.string))||options[0];
     if(pick)cols[col].push({...pick,conf:n.conf});});
-  const maxCol=Math.max(...Object.keys(cols).map(Number));
+  let maxCol=0;for(const k in cols)if(+k>maxCol)maxCol=+k;
   const perLine=48;
   for(let start=0;start<=maxCol;start+=perLine){
     const rows=names.map(n=>n+'|');
@@ -416,8 +416,16 @@ $('transcribe').onclick=async()=>{
       await new Promise(r=>setTimeout(r,0));}}
   for(const m in active)if(active[m].end-active[m].start>=0.06)notes.push(active[m]);
   notes.sort((a,b)=>a.start-b.start);
-  midiBytes=buildMidi(notes);
-  tabText=buildTabFromMidi(midiBytes);
+  if(notes.length>4000)notes=notes.filter((n,i)=>i%Math.ceil(notes.length/4000)===0);
+  try{
+    status('Step 1: creating MIDI file ('+notes.length+' notes)…');
+    midiBytes=buildMidi(notes);
+    if(!midiBytes||midiBytes.length<30)throw new Error('MIDI file empty');
+    $('dlMidi').disabled=false;
+    status('MIDI created: '+midiBytes.length+' bytes. Step 2: tab from MIDI…');
+    await new Promise(r=>setTimeout(r,30));
+    tabText=buildTabFromMidi(midiBytes);
+  }catch(e){status('Error: '+e.message);$('tab').textContent='Error: '+e.stack;return;}
   $('tab').textContent=tabText;
   $('dlTab').disabled=$('dlMidi').disabled=$('copyTab').disabled=false;
   status('Done: guitar → '+notes.length+' MIDI notes → tab transcribed from MIDI.');
@@ -486,7 +494,7 @@ buildTabFromMidi=function(midi){
   const step=0.125,cols={};
   fingering.forEach(n=>{const c=Math.round(n.start/step);
     (cols[c]=cols[c]||[]).push(n);});
-  const maxCol=Math.max(...Object.keys(cols).map(Number)),perLine=48;
+  let maxCol=0;for(const k in cols)if(+k>maxCol)maxCol=+k;const perLine=48;
   for(let start=0;start<=maxCol;start+=perLine){
     const rows=names.map(n=>n+'|');
     for(let c=start;c<start+perLine;c++)
@@ -578,3 +586,19 @@ function autoUpload(){
     status('Tab auto-saved. Tap the upload link to commit it to the database (GitHub needs your signed-in tap — apps can\'t write to repos without a token).');
   }catch(e){}
 }
+
+function saveNative(bytes,name,mime){
+  if(window.Android&&Android.saveFile){
+    let bin='';const CH=32768;
+    for(let i=0;i<bytes.length;i+=CH)
+      bin+=String.fromCharCode.apply(null,bytes.subarray(i,i+CH));
+    Android.saveFile(btoa(bin),name,mime);
+    status('Saved '+name+' to Downloads.');
+  }else download(new Blob([bytes],{type:mime}),name);}
+$('dlMidi').onclick=()=>{try{
+  if(!midiBytes){status('No MIDI yet — transcribe first.');return;}
+  saveNative(midiBytes,'guitar.mid','audio/midi');
+}catch(e){status('MIDI download error: '+e.message);}};
+$('dlTab').onclick=()=>{try{
+  saveNative(new TextEncoder().encode(tabText),'tab.txt','text/plain');
+}catch(e){status('Tab download error: '+e.message);}};
