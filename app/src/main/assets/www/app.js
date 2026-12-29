@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION='0.3.0';
+const APP_VERSION='0.4.0';
 const $=id=>document.getElementById(id);
 let ctx,audioBuf=null,guitarBuf=null,stems={},notes=[],tabText='',midiBytes=null,fileName='';
 $('ver').textContent='Guitar Stem Tab v'+APP_VERSION;
@@ -421,3 +421,143 @@ $('transcribe').onclick=async()=>{
   $('dlTab').disabled=$('dlMidi').disabled=$('copyTab').disabled=$('upload').disabled=false;
   status('Done: guitar → '+notes.length+' MIDI notes → tab transcribed from MIDI.');
 };
+/* --- v0.4: optimal fingering (DP) + Rocksmith-style MIDI playback --- */
+let fingering=[]; // {midi,start,end,string(0=high e),fret}
+function optimalFingering(ns){
+  const tuning=$('tuning').value.split(',').map(Number),capo=+$('capo').value||0;
+  // group simultaneous notes (within 60ms) into chords
+  const groups=[];ns.forEach(n=>{
+    const g=groups[groups.length-1];
+    if(g&&Math.abs(n.start-g.start)<0.06)g.notes.push(n);
+    else groups.push({start:n.start,notes:[n]});});
+  // candidate assignments per group
+  const cand=groups.map(g=>{
+    let combos=[[]];
+    for(const n of g.notes){
+      const opts=tuning.map((open,s)=>({string:5-s,fret:n.midi-open-capo,midi:n.midi,
+          start:n.start,end:n.end}))
+        .filter(o=>o.fret>=0&&o.fret<=24);
+      const next=[];
+      for(const c of combos)for(const o of opts)
+        if(!c.some(x=>x.string===o.string))next.push([...c,o]);
+      combos=next.length?next:combos;}
+    return combos.slice(0,400);});
+  const handPos=c=>{const f=c.map(x=>x.fret).filter(x=>x>0);
+    return f.length?Math.min(...f):0;};
+  const localCost=c=>{
+    const frets=c.map(x=>x.fret).filter(x=>x>0);
+    let cost=0;
+    if(frets.length){
+      cost+=Math.max(...frets)-Math.min(...frets)*1.6; // stretch
+      cost+=Math.min(...frets)*0.12;                    // prefer lower positions
+      if(Math.max(...frets)-Math.min(...frets)>4)cost+=25; // unplayable stretch
+    }
+    cost-=c.filter(x=>x.fret===0).length*1.5;           // open strings easy
+    return cost;};
+  // Viterbi DP: minimize hand movement between chords
+  let dp=cand[0].map(c=>({cost:localCost(c),prev:-1}));
+  const back=[];
+  for(let i=1;i<groups.length;i++){
+    const ndp=[],nb=[];
+    cand[i].forEach((c,ci)=>{
+      let best=1e18,bp=0;
+      dp.forEach((d,pi)=>{
+        const move=Math.abs(handPos(c)-handPos(cand[i-1][pi]));
+        const dt=Math.max(0.05,groups[i].start-groups[i-1].start);
+        const cost=d.cost+localCost(c)+move*2.2/Math.min(1,dt*2)+(move>5?12:0);
+        if(cost<best){best=cost;bp=pi;}});
+      ndp.push({cost:best,prev:bp});nb.push(bp);});
+    dp=ndp;back.push(nb);}
+  let idx=dp.reduce((b,d,i)=>d.cost<dp[b].cost?i:b,0);
+  const chosen=new Array(groups.length);
+  for(let i=groups.length-1;i>=0;i--){chosen[i]=cand[i][idx];
+    if(i>0)idx=back[i-1][idx];}
+  return chosen.flat().sort((a,b)=>a.start-b.start);}
+const _tabFromMidi=buildTabFromMidi;
+buildTabFromMidi=function(midi){
+  const ns=parseMidi(midi);fingering=optimalFingering(ns);
+  const names=['e','B','G','D','A','E'];
+  const capo=+$('capo').value||0;
+  const title=($('song').value||'Untitled')+($('artist').value?' — '+$('artist').value:'');
+  let out=title+'\nTranscribed from guitar MIDI · easy-play fingering · Guitar Stem Tab v'
+    +APP_VERSION+' · '+ns.length+' notes'+(capo?' · capo '+capo:'')+'\n\n';
+  if(!ns.length)return out+'(no notes detected)\n';
+  const step=0.125,cols={};
+  fingering.forEach(n=>{const c=Math.round(n.start/step);
+    (cols[c]=cols[c]||[]).push(n);});
+  const maxCol=Math.max(...Object.keys(cols).map(Number)),perLine=48;
+  for(let start=0;start<=maxCol;start+=perLine){
+    const rows=names.map(n=>n+'|');
+    for(let c=start;c<start+perLine;c++)
+      for(let s=0;s<6;s++){
+        const hit=(cols[c]||[]).find(x=>x.string===s);
+        rows[s]+=hit?String(hit.fret).padEnd(2,'-'):'--';}
+    out+=rows.map(r=>r+'|').join('\n')+'\n\n';}
+  $('playMidi').disabled=false;
+  drawHighway(0);
+  return out;};
+/* Karplus-Strong plucked string synth */
+function pluck(midi,when,dur){
+  const f=440*Math.pow(2,(midi-69)/12),sr=ctx.sampleRate;
+  const len=Math.floor(sr*Math.min(2.5,Math.max(0.35,dur+0.3)));
+  const buf=ctx.createBuffer(1,len,sr),d=buf.getChannelData(0);
+  const period=Math.max(2,Math.round(sr/f)),ring=new Float32Array(period);
+  for(let i=0;i<period;i++)ring[i]=Math.random()*2-1;
+  let idx=0;
+  for(let i=0;i<len;i++){
+    const cur=ring[idx],nxt=ring[(idx+1)%period];
+    const v=0.996*0.5*(cur+nxt);ring[idx]=v;d[i]=cur;idx=(idx+1)%period;}
+  const src=ctx.createBufferSource();src.buffer=buf;
+  const g=ctx.createGain();g.gain.value=0.5;
+  const filt=ctx.createBiquadFilter();filt.type='lowpass';filt.frequency.value=5200;
+  src.connect(filt).connect(g).connect(ctx.destination);src.start(when);window._pluckSrcs=window._pluckSrcs||[];window._pluckSrcs.push(src);}
+/* Rocksmith-style highway */
+const STRING_COLORS=['#c77dff','#7ee787','#ffb054','#4cc9f0','#ffd60a','#ff5964'];
+function drawHighway(now){
+  const cv=$('highway');if(!cv)return;const g=cv.getContext('2d');
+  const W=cv.width,H=cv.height;g.fillStyle='#0b0d10';g.fillRect(0,0,W,H);
+  const laneW=W/6,hitY=H-64,windowSec=3.2;
+  for(let s=0;s<6;s++){
+    g.fillStyle='rgba(255,255,255,.045)';
+    if(s%2)g.fillRect(s*laneW,0,laneW,H);
+    g.strokeStyle=STRING_COLORS[s];g.globalAlpha=.55;g.lineWidth=2;
+    g.beginPath();g.moveTo(s*laneW+laneW/2,0);g.lineTo(s*laneW+laneW/2,H);g.stroke();
+    g.globalAlpha=1;g.fillStyle=STRING_COLORS[s];
+    g.font='bold 20px sans-serif';g.textAlign='center';
+    g.fillText(['e','B','G','D','A','E'][s],s*laneW+laneW/2,H-16);}
+  g.strokeStyle='#ffb054';g.lineWidth=4;
+  g.beginPath();g.moveTo(0,hitY);g.lineTo(W,hitY);g.stroke();
+  g.shadowColor='#ffb054';g.shadowBlur=18;g.stroke();g.shadowBlur=0;
+  for(const n of fingering){
+    const dt=n.start-now;if(dt>windowSec||dt<-0.35)continue;
+    const x=n.string*laneW+laneW/2;
+    const y=hitY-(dt/windowSec)*(hitY-30);
+    const len=Math.max(26,(n.end-n.start)/windowSec*(hitY-30));
+    g.fillStyle=STRING_COLORS[n.string];
+    g.globalAlpha=dt<0?0.35:0.92;
+    g.beginPath();g.roundRect(x-24,y-len,48,len,10);g.fill();
+    g.globalAlpha=1;g.fillStyle='#111';g.font='bold 22px sans-serif';
+    g.textAlign='center';g.fillText(n.fret,x,y-6);}}
+let playing=null;
+$('playMidi').onclick=async()=>{
+  if(!fingering.length)return;await ctx.resume();
+  stopPlayback();
+  const speed=+$('speed').value/100;
+  const t0=ctx.currentTime+0.15;
+  fingering.forEach(n=>pluck(n.midi,t0+n.start/speed,(n.end-n.start)/speed));
+  const total=(fingering[fingering.length-1].end+0.5)/speed;
+  $('stopMidi').disabled=false;
+  const tick=()=>{
+    const now=(ctx.currentTime-t0)*speed;
+    if(now>total*speed){stopPlayback();drawHighway(0);
+      $('playPos').textContent='Done';return;}
+    drawHighway(Math.max(0,now));
+    $('playPos').textContent=Math.max(0,now).toFixed(1)+'s / '
+      +(total*speed).toFixed(1)+'s';
+    playing=requestAnimationFrame(tick);};
+  tick();};
+function stopPlayback(){
+  (window._pluckSrcs||[]).forEach(s=>{try{s.stop()}catch(e){}});window._pluckSrcs=[];
+  if(playing)cancelAnimationFrame(playing);playing=null;
+  $('stopMidi').disabled=true;}
+$('stopMidi').onclick=()=>{stopPlayback();drawHighway(0);};
